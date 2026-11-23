@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Build the server image, upload it to the VPS through Portainer, and swap the running container over to it.
 #
-# Needs two untracked files next to this script:
-#   vps_ipaddr        address of the VPS
+# Needs one untracked file next to this script:
 #   portainer_secret  a Portainer API key
+#
+# Portainer is reached through portainer.umbriac.com (Cloudflare -> nginx proxy manager), which only
+# accepts requests from the home network, so run this from home or over the home WireGuard tunnel.
 #
 # Note: games live in the server's memory, so any game in progress is lost when the container is swapped.
 set -euo pipefail
@@ -11,18 +13,19 @@ cd "$(dirname "$0")"
 
 IMAGE="turn-over-more-than-6:latest"
 CONTAINER="turn-over-more-than-6"
-TAR="tomt6.tar"
+TAR="tomt6.tar.gz"
+# Cloudflare's free plan rejects request bodies over 100 MB
+MAX_UPLOAD_BYTES=$((95 * 1000 * 1000))
 # Portainer's numeric id for the Docker environment ("local"). List them with GET /api/endpoints.
 ENDPOINT_ID=3
 HEALTH_URL="https://tomt6-api.umbriac.com/games"
 
-PORTAINER="https://$(tr -d '[:space:]' < vps_ipaddr):9443"
+PORTAINER="https://portainer.umbriac.com"
 API_KEY="$(tr -d '[:space:]' < portainer_secret)"
 DOCKER_API="$PORTAINER/api/endpoints/$ENDPOINT_ID/docker"
 
-# -k because Portainer on the VPS uses a self-signed certificate
 api() {
-  curl -ksS --fail-with-body -H "X-API-Key: $API_KEY" "$@"
+  curl -sS --fail-with-body -H "X-API-Key: $API_KEY" "$@"
 }
 
 # pull the container id / the id of the image it runs out of a container inspect response
@@ -51,9 +54,14 @@ if [ "$new_image" = "$old_image" ]; then
   exit 0
 fi
 
+# Docker's image load endpoint accepts a gzipped archive and decompresses it itself
 echo "==> Saving image to $TAR"
-sudo docker save -o "$TAR" "$IMAGE"
-sudo chmod a+r "$TAR"
+sudo docker save "$IMAGE" | gzip > "$TAR"
+size="$(stat -c %s "$TAR")"
+if [ "$size" -gt "$MAX_UPLOAD_BYTES" ]; then
+  echo "ERROR: $TAR is $((size / 1000000)) MB, too big to upload through Cloudflare (limit 100 MB)" >&2
+  exit 1
+fi
 
 echo "==> Uploading $(du -h "$TAR" | cut -f1) to the VPS"
 api -X POST -H "Content-Type: application/x-tar" -T "$TAR" "$DOCKER_API/images/load"

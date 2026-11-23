@@ -1,5 +1,6 @@
 client/dev.js
 server/game-archives/*
 tomt6.tar
+tomt6.tar.gz
 vps_ipaddr
 portainer_secret

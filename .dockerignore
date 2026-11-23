@@ -1,0 +1,5 @@
+server/game-archives
+*.tar
+*.tar.gz
+.git
+client

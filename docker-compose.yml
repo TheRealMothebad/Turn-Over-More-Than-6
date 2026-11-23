@@ -14,10 +14,8 @@ services:
     image: turn-over-more-than-6:latest
     container_name: turn-over-more-than-6
     restart: always
-    # runs as root so it can write into the bind-mounted archive folder
-    user: "0"
-    ports:
-      - "8080:8080"
+    # unprivileged (the image's USER 1993); /home/root/tomt6-archives on the VPS is owned by uid 1993
+    # no published ports: nginx proxy manager reaches port 8080 over the proxy network
     volumes:
       # finished games are saved here, on the VPS's own disk, so they survive container swaps
       - /home/root/tomt6-archives:/app/game-archives
