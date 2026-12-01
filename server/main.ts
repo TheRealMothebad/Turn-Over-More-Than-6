@@ -52,6 +52,8 @@ function cors_response(response: Response): Response {
 }
 
 function game_list(): Response | Promise<Response> {
+  prune_old_games();
+
   const lobby_list = Array.from(games.values())
     .filter(game => {return game.expected_action == "start_game"})
     .map(game => ({
@@ -274,6 +276,8 @@ function make_websocket(req: Request): Response | Promise<Response> {
 
   socket.onclose = () => {
     const player_uuid = connections.get(socket);
+    //every socket leaves the map, including the ones that never sent a valid UUID
+    connections.delete(socket);
     //check if this socket was ever associated with a player
     if (player_uuid) {
       //delete all the map stuff and mark the player as disconnected
@@ -284,8 +288,10 @@ function make_websocket(req: Request): Response | Promise<Response> {
           player.connected = false;
           broadcast_action(game, "l" + player.order);
         }
+        if (!game.players.some(p => p.connected)) {
+          game.last_connected_player_timestamp = Math.floor(Date.now() / 1000);
+        }
       }
-      connections.delete(socket);
       clients.delete(player_uuid);
     }
   };
@@ -293,20 +299,41 @@ function make_websocket(req: Request): Response | Promise<Response> {
   return response;
 }
 
-async function end_game(game: ServerGame) {
-  const timestamp = new Date().toISOString().replace(/:/g, "-").replace(/\..+/, "");
-  const safeGameName = game.name.replace(/[^a-zA-Z0-9]/g, '_');
-  const filename = `./game-archives/${safeGameName}-${game.uuid}-${timestamp}.json`;
+function prune_old_games() {
+  const unix_now: number = Math.floor(Date.now() / 1000);
+  const cutoff: number = unix_now - 3600;
+  //a game with anyone still connected is never old, however long it has been going.
+  //the timestamp is only written when the last player leaves, so on its own it would
+  //still be the creation time for a game that has been played straight through
+  const old_games: ServerGame[] = [...games.values()].filter(g =>
+    !g.players.some(p => p.connected) && g.last_connected_player_timestamp < cutoff);
 
-  try {
-    // @ts-ignore
-    await Deno.mkdir("./game-archives", { recursive: true });
-    const game_json = JSON.stringify(game.serialize(null), null, 2);
-    // @ts-ignore
-    await Deno.writeTextFile(filename, game_json);
-    console.log(`Game ${game.uuid} saved to ${filename}`);
-  } catch (e) {
-    console.error(`Failed to save game ${game.uuid} to ${filename}:`, e);
+  old_games.forEach(g => end_game(g).catch(e => console.error("error pruning game", g.uuid, e)));
+}
+
+async function end_game(game: ServerGame) {
+  //drop it from the map before the first await, so that a second call (the pruner runs on
+  //every /games request) cannot end the same game twice
+  if (!games.delete(game.uuid)) {
+    return;
+  }
+
+  //a lobby that was never started is not worth an archive file, but it still needs cleaning up
+  if (game.expected_action !== "start_game") {
+    const timestamp = new Date().toISOString().replace(/:/g, "-").replace(/\..+/, "");
+    const safeGameName = game.name.replace(/[^a-zA-Z0-9]/g, '_');
+    const filename = `./game-archives/${safeGameName}-${game.uuid}-${timestamp}.json`;
+
+    try {
+      // @ts-ignore
+      await Deno.mkdir("./game-archives", { recursive: true });
+      const game_json = JSON.stringify(game.serialize(null), null, 2);
+      // @ts-ignore
+      await Deno.writeTextFile(filename, game_json);
+      console.log(`Game ${game.uuid} saved to ${filename}`);
+    } catch (e) {
+      console.error(`Failed to save game ${game.uuid} to ${filename}:`, e);
+    }
   }
 
   for (const player_uuid of game.uuid_to_player.keys()) {
@@ -320,7 +347,6 @@ async function end_game(game: ServerGame) {
     }
   }
 
-  games.delete(game.uuid);
   console.log(`Game ${game.uuid} has ended and been cleaned up.`);
 }
 

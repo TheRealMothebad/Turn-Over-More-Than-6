@@ -6,6 +6,7 @@ export class ServerGame extends Game {
   private seed!: number;
   public uuid_to_player: Map<string, Player> = new Map();
   public winner: number | null = null;
+  public last_connected_player_timestamp: number = Math.floor(Date.now() / 1000);
 
   add_player_by_uuid(player_uuid: string, name: string): Player {
     let p: Player = this.add_player(name)
